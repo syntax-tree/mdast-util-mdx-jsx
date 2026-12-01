@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import * as acorn from 'acorn'
+import {mdxExpression} from 'micromark-extension-mdx-expression'
 import {mdxJsx} from 'micromark-extension-mdx-jsx'
 import {mdxMd} from 'micromark-extension-mdx-md'
+import {
+  mdxExpressionFromMarkdown,
+  mdxExpressionToMarkdown
+} from 'mdast-util-mdx-expression'
 import {fromMarkdown} from 'mdast-util-from-markdown'
 import {mdxJsxFromMarkdown, mdxJsxToMarkdown} from 'mdast-util-mdx-jsx'
 import {toMarkdown} from 'mdast-util-to-markdown'
@@ -2212,6 +2217,53 @@ test('mdxJsxToMarkdown', async function (t) {
     )
   })
 
+  await t.test(
+    'should serialize a multiline flow expression in flow jsx',
+    async function () {
+      assert.equal(
+        toMarkdown(
+          {
+            type: 'mdxJsxFlowElement',
+            name: 'x',
+            attributes: [],
+            children: [
+              // Note: the indentation of the lines after the first is what
+              // `mdast-util-mdx-expression` adds, and what the parser eats.
+              {type: 'mdxFlowExpression', value: '\n  b\n'}
+            ]
+          },
+          {extensions: [mdxJsxToMarkdown(), mdxExpressionToMarkdown()]}
+        ),
+        '<x>\n  {\n    b\n}\n</x>\n'
+      )
+    }
+  )
+
+  await t.test(
+    'should serialize a multiline flow expression in nested flow jsx',
+    async function () {
+      assert.equal(
+        toMarkdown(
+          {
+            type: 'mdxJsxFlowElement',
+            name: 'x',
+            attributes: [],
+            children: [
+              {
+                type: 'mdxJsxFlowElement',
+                name: 'y',
+                attributes: [],
+                children: [{type: 'mdxFlowExpression', value: '`a\nb`'}]
+              }
+            ]
+          },
+          {extensions: [mdxJsxToMarkdown(), mdxExpressionToMarkdown()]}
+        ),
+        '<x>\n  <y>\n    {`a\n  b`}\n  </y>\n</x>\n'
+      )
+    }
+  )
+
   await t.test('should escape `<` in text', async function () {
     assert.equal(
       toMarkdown(
@@ -2725,6 +2777,51 @@ test('roundtrip', async function (t) {
       equal(source)
     }
   )
+
+  await t.test(
+    'should roundtrip a flow expression in an element',
+    async function () {
+      equalExpression('<x>\n  {`a\n  b`}\n</x>\n')
+    }
+  )
+
+  await t.test(
+    'should roundtrip a flow expression in nested elements',
+    async function () {
+      equalExpression('<x>\n  <y>\n    {`a\n  b`}\n  </y>\n</x>\n')
+    }
+  )
+
+  await t.test(
+    'should roundtrip indentation in a flow expression in an element',
+    async function () {
+      // The template literal contains the indentation: it must not change.
+      equalExpression(
+        `<x>
+  {\`a
+  b
+    c
+      d\`
+        + 'e'}
+</x>
+`
+      )
+    }
+  )
+
+  await t.test(
+    'should roundtrip blank lines and a closing brace on their own lines in a flow expression in an element',
+    async function () {
+      // Note: like for attribute expressions, the closing brace is not
+      // indented, as the parser eats exactly two spaces after each line ending.
+      equalExpression('<x>\n  {\n\n  b\n}\n</x>\n')
+
+      equalExpression(
+        '<x>\n  {\n    b\n  }\n</x>\n',
+        '<x>\n  {\n    b\n}\n</x>\n'
+      )
+    }
+  )
 })
 
 /**
@@ -2747,6 +2844,44 @@ function equal(input, output) {
   assert.equal(intermediate3, result, '#3')
   const intermediate4 = process(intermediate3)
   assert.equal(intermediate4, result, '#4')
+}
+
+/**
+ * Check that `input` turns into `output` and stays stable, with expressions.
+ *
+ * @param {string} input
+ *   Input.
+ * @param {string} [output]
+ *   Expected output (default: `input`).
+ * @returns {undefined}
+ *   Nothing.
+ */
+function equalExpression(input, output) {
+  const result = typeof output === 'string' ? output : input
+  const intermediate1 = processExpression(input)
+  assert.equal(intermediate1, result, '#1')
+  const intermediate2 = processExpression(intermediate1)
+  assert.equal(intermediate2, result, '#2')
+  const intermediate3 = processExpression(intermediate2)
+  assert.equal(intermediate3, result, '#3')
+  const intermediate4 = processExpression(intermediate3)
+  assert.equal(intermediate4, result, '#4')
+}
+
+/**
+ * Parse and serialize, with expressions.
+ *
+ * @param {string} input
+ *   Input.
+ */
+function processExpression(input) {
+  return toMarkdown(
+    fromMarkdown(input, {
+      extensions: [mdxMd(), mdxJsx(), mdxExpression({acorn})],
+      mdastExtensions: [mdxJsxFromMarkdown(), mdxExpressionFromMarkdown()]
+    }),
+    {extensions: [mdxJsxToMarkdown(), mdxExpressionToMarkdown()]}
+  )
 }
 
 /**
